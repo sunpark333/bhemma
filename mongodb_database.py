@@ -26,6 +26,7 @@ class MongoDBDatabase:
             # Create indexes
             self.channels.create_index('channel_id', unique=True)
             self.member_counts.create_index([('channel_id', 1), ('record_date', -1)])
+            self.broadcasts.create_index('broadcast_id', unique=True)
             
             logger.info("✅ MongoDB initialized successfully")
         except Exception as e:
@@ -107,6 +108,77 @@ class MongoDBDatabase:
         except Exception as e:
             logger.error(f"❌ Get channels error: {e}")
             return []
+
+    def save_broadcast(self, broadcast_id, messages, source_chat_id, source_message_id):
+        """Persist a broadcast and the channel message IDs needed to delete it."""
+        try:
+            self.broadcasts.update_one(
+                {'broadcast_id': broadcast_id},
+                {
+                    '$set': {
+                        'broadcast_id': broadcast_id,
+                        'messages': messages,
+                        'source_chat_id': str(source_chat_id),
+                        'source_message_id': source_message_id,
+                        'created_at': datetime.now()
+                    }
+                },
+                upsert=True
+            )
+        except Exception as e:
+            logger.error(f"❌ Save broadcast error: {e}")
+            raise
+
+    def get_broadcast(self, broadcast_id):
+        """Get a persisted broadcast by ID."""
+        try:
+            return self.broadcasts.find_one({'broadcast_id': broadcast_id})
+        except Exception as e:
+            logger.error(f"❌ Get broadcast error: {e}")
+            raise
+
+    def get_broadcast_by_source(self, chat_id, message_id):
+        """Find the latest broadcast created from a replied-to source message."""
+        try:
+            return self.broadcasts.find_one(
+                {
+                    'source_chat_id': str(chat_id),
+                    'source_message_id': message_id
+                },
+                sort=[('created_at', -1)]
+            )
+        except Exception as e:
+            logger.error(f"❌ Find broadcast by source error: {e}")
+            raise
+
+    def remove_broadcast_message(self, broadcast_id, channel_id, message_id):
+        """Remove a message from a broadcast after Telegram confirms its deletion."""
+        try:
+            result = self.broadcasts.update_one(
+                {'broadcast_id': broadcast_id},
+                {
+                    '$pull': {
+                        'messages': {
+                            'channel_id': str(channel_id),
+                            'message_id': message_id
+                        }
+                    }
+                }
+            )
+            if result.matched_count == 0:
+                raise ValueError(f"Broadcast not found while updating: {broadcast_id}")
+        except Exception as e:
+            logger.error(f"❌ Update broadcast messages error: {e}")
+            raise
+
+    def delete_broadcast(self, broadcast_id):
+        """Delete a broadcast record after all its messages have been deleted."""
+        try:
+            result = self.broadcasts.delete_one({'broadcast_id': broadcast_id})
+            return result.deleted_count > 0
+        except Exception as e:
+            logger.error(f"❌ Delete broadcast record error: {e}")
+            raise
     
     def get_all_channels(self):
         """Get all registered channels with full details"""

@@ -399,7 +399,22 @@ Note: Message formatting will be preserved exactly as you sent it.
                         'reason': f'Unexpected error: {str(e)[:50]}'
                     }
 
-            # Store broadcast results for potential deletion
+            # Persist message IDs so broadcasts remain deletable after a restart.
+            broadcast_messages = [
+                {
+                    'channel_id': str(channel_id),
+                    'message_id': result['message_id'],
+                    'name': result['name']
+                }
+                for channel_id, result in broadcast_results.items()
+                if result['status'] == 'success'
+            ]
+            self.db.save_broadcast(
+                broadcast_id=broadcast_id,
+                messages=broadcast_messages,
+                source_chat_id=update.message.chat_id,
+                source_message_id=message_to_broadcast.message_id
+            )
             self.broadcast_messages[broadcast_id] = broadcast_results
 
             # Prepare final result message
@@ -467,9 +482,17 @@ To delete this broadcast from all channels, use:
                 broadcast_id = context.args[0]
             # Check if message is a reply to the original broadcast message
             elif update.message.reply_to_message:
-                replied_message_id = update.message.reply_to_message.message_id
+                replied_message = update.message.reply_to_message
+                replied_message_id = replied_message.message_id
                 if replied_message_id in self.message_to_broadcast_id:
                     broadcast_id = self.message_to_broadcast_id[replied_message_id]
+                else:
+                    broadcast = self.db.get_broadcast_by_source(
+                        replied_message.chat_id,
+                        replied_message_id
+                    )
+                    if broadcast:
+                        broadcast_id = broadcast['broadcast_id']
             
             if not broadcast_id:
                 await update.message.reply_text("""
@@ -492,57 +515,80 @@ To get broadcast ID, check the broadcast completion message.
 """)
                 return
             
-            if broadcast_id not in self.broadcast_messages:
+            broadcast = self.db.get_broadcast(broadcast_id)
+            if not broadcast:
                 await update.message.reply_text("❌ Broadcast ID not found or already deleted.")
                 return
 
-            broadcast_results = self.broadcast_messages[broadcast_id]
+            broadcast_messages = broadcast.get('messages', [])
             status_message = await update.message.reply_text("🔄 Starting deletion...")
 
             successful_deletes = 0
             failed_deletes = 0
 
-            for channel_id, channel_data in broadcast_results.items():
-                if channel_data['status'] == 'success':
-                    try:
-                        await context.bot.delete_message(
-                            chat_id=channel_id,
-                            message_id=channel_data['message_id']
+            for channel_data in broadcast_messages:
+                channel_id = channel_data['channel_id']
+                try:
+                    await context.bot.delete_message(
+                        chat_id=channel_id,
+                        message_id=channel_data['message_id']
+                    )
+                    # Keep the broadcast record until Telegram confirms deletion.
+                    self.db.remove_broadcast_message(
+                        broadcast_id,
+                        channel_id,
+                        channel_data['message_id']
+                    )
+                    successful_deletes += 1
+                except BadRequest as e:
+                    if "message to delete not found" in str(e).lower():
+                        # A previous attempt may have deleted the message before a restart.
+                        self.db.remove_broadcast_message(
+                            broadcast_id,
+                            channel_id,
+                            channel_data['message_id']
                         )
                         successful_deletes += 1
-                    except Exception as e:
+                    else:
                         failed_deletes += 1
                         logger.error(f"Delete error in {channel_id}: {e}")
+                except Exception as e:
+                    failed_deletes += 1
+                    logger.error(f"Delete error in {channel_id}: {e}")
 
-                    # Update status periodically
-                    if (successful_deletes + failed_deletes) % 5 == 0:
-                        await status_message.edit_text(
-                            f"🔄 Deleting...\n"
-                            f"✅ Successful: {successful_deletes}\n"
-                            f"❌ Failed: {failed_deletes}\n"
-                            f"📊 Progress: {successful_deletes + failed_deletes}/{len(broadcast_results)}"
-                        )
+                # Update status periodically
+                if (successful_deletes + failed_deletes) % 5 == 0:
+                    await status_message.edit_text(
+                        f"🔄 Deleting...\n"
+                        f"✅ Successful: {successful_deletes}\n"
+                        f"❌ Failed: {failed_deletes}\n"
+                        f"📊 Progress: {successful_deletes + failed_deletes}/{len(broadcast_messages)}"
+                    )
 
-                    # Small delay to avoid rate limits
-                    await asyncio.sleep(0.3)
+                # Small delay to avoid rate limits
+                await asyncio.sleep(0.3)
 
-            # Remove from storage
-            del self.broadcast_messages[broadcast_id]
-            
-            # Also remove from message to broadcast ID mapping
-            for msg_id, bid in list(self.message_to_broadcast_id.items()):
-                if bid == broadcast_id:
-                    del self.message_to_broadcast_id[msg_id]
-                    break
+            remaining_broadcast = self.db.get_broadcast(broadcast_id)
+            remaining_messages = remaining_broadcast.get('messages', []) if remaining_broadcast else []
+            if not remaining_messages:
+                self.db.delete_broadcast(broadcast_id)
+                self.broadcast_messages.pop(broadcast_id, None)
+
+                # Also remove from message to broadcast ID mapping
+                for msg_id, bid in list(self.message_to_broadcast_id.items()):
+                    if bid == broadcast_id:
+                        del self.message_to_broadcast_id[msg_id]
 
             result_message = f"""
 🗑️ Deletion Completed
 
 📊 Results:
-• Total Messages: {len(broadcast_results)}
+• Total Messages: {len(broadcast_messages)}
 • ✅ Successful Deletes: {successful_deletes}
 • ❌ Failed Deletes: {failed_deletes}
 """
+            if remaining_messages:
+                result_message += f"\n⚠️ {len(remaining_messages)} message(s) remain saved. Retry with `/del {broadcast_id}`."
 
             await status_message.edit_text(result_message)
 
@@ -553,7 +599,7 @@ To get broadcast ID, check the broadcast completion message.
                     await bot_instance.activity_logger.log_activity(
                         context=context,
                         activity_type="BROADCAST_DELETE",
-                        details=f"Broadcast ID: {broadcast_id} - Deleted {successful_deletes}/{len(broadcast_results)} messages",
+                        details=f"Broadcast ID: {broadcast_id} - Deleted {successful_deletes}/{len(broadcast_messages)} messages",
                         user_id=update.effective_user.id,
                         username=update.effective_user.username
                     )
