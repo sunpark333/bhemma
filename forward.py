@@ -224,7 +224,10 @@ https://t.me/c/3586558422/26787
             total_messages = end_message_id - start_message_id + 1
             
             # Generate task ID
-            task_id = f"task_{update.effective_user.id}_{int(time.time())}"
+            task_id = (
+                f"task_{update.effective_user.id}_"
+                f"{update.effective_chat.id}_{update.message.message_id}"
+            )
             
             # Prepare single comprehensive message
             task_info = f"""

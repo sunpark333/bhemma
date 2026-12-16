@@ -3,6 +3,7 @@ import logging
 import os
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ChatMemberHandler, ContextTypes, CallbackQueryHandler
+
 from mongodb_database import MongoDBDatabase
 from register import ChannelRegistration
 from ban import ban_command, unban_command, broadcast_command, delete_command
@@ -46,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 # Bot Token
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+MAX_CONCURRENT_UPDATES = 8
 
 # Admin IDs (comma-separated string → list of int)
 ADMIN_IDS = list(
@@ -592,7 +594,12 @@ def main():
             logger.info("✅ Flask server started on port 8000")
             
             # Create application
-            application = Application.builder().token(BOT_TOKEN).build()
+            application = (
+                Application.builder()
+                .token(BOT_TOKEN)
+                .concurrent_updates(MAX_CONCURRENT_UPDATES)
+                .build()
+            )
             
             # Initialize bot instance and store in bot_data
             bot_instance = ChannelRegistrationBot()

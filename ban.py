@@ -262,10 +262,11 @@ Note: Message formatting will be preserved exactly as you sent it.
             broadcast_results = {}
             
             # Generate broadcast ID before starting
-            broadcast_id = f"broadcast_{update.message.message_id}"
+            broadcast_id = f"broadcast_{update.message.chat_id}_{update.message.message_id}"
             
             # Store the original message ID for later deletion
-            self.message_to_broadcast_id[message_to_broadcast.message_id] = broadcast_id
+            source_message_key = (message_to_broadcast.chat_id, message_to_broadcast.message_id)
+            self.message_to_broadcast_id[source_message_key] = broadcast_id
             
             # Broadcast to each channel
             for channel in channels:
@@ -484,8 +485,9 @@ To delete this broadcast from all channels, use:
             elif update.message.reply_to_message:
                 replied_message = update.message.reply_to_message
                 replied_message_id = replied_message.message_id
-                if replied_message_id in self.message_to_broadcast_id:
-                    broadcast_id = self.message_to_broadcast_id[replied_message_id]
+                source_message_key = (replied_message.chat_id, replied_message_id)
+                if source_message_key in self.message_to_broadcast_id:
+                    broadcast_id = self.message_to_broadcast_id[source_message_key]
                 else:
                     broadcast = self.db.get_broadcast_by_source(
                         replied_message.chat_id,
