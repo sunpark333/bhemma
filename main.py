@@ -133,7 +133,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 **Growth Analytics:**
 /growth - Growth analysis
-/top - Top performing channels
+/top - Top 10 channels by member count
 /stats - Detailed statistics
 
 **Message Tools:**

@@ -354,46 +354,87 @@ Automatic updates happen every 6 hours.
 
 
 async def top_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle /top command for top performing channels"""
+    """Show the ten registered channels with the highest live member counts."""
     try:
         bot_instance = context.bot_data['bot_instance']
-        
-        if not hasattr(bot_instance, 'growth_analyzer'):
-            bot_instance.growth_analyzer = GrowthAnalyzer(bot_instance.db)
-        
-        days = 7
-        if context.args and context.args[0].isdigit():
-            days = min(int(context.args[0]), 30)  # Max 30 days
-        
-        top_channels = bot_instance.growth_analyzer.get_top_performing_channels(days, 10)
-        
-        if not top_channels:
-            await update.message.reply_text("""
-🏆 Top Performing Channels
+        channels = bot_instance.db.get_registered_channels()
 
-❌ No sufficient data available yet.
-
-Please wait for automatic member count updates (every 6 hours).
-""")
+        if not channels:
+            await update.message.reply_text("❌ No channels registered yet.")
             return
-        
-        response = f"""
-🏆 Top Performing Channels (Last {days} Days)
 
-"""
-        
-        for i, channel in enumerate(top_channels, 1):
-            trend_emoji = '🚀' if channel['trend'] == 'rapid_growth' else '📈'
-            channel_name = html.escape(channel['channel_name'])
-            username = f"@{channel['channel_username']}" if channel['channel_username'] else "No username"
-            
-            response += f"{i}. {trend_emoji} {channel_name}\n"
-            response += f"   👥 {channel['current_members']} members | "
-            response += f"📈 +{channel['total_growth']} | "
-            response += f"📊 {channel['growth_percentage']}%\n"
-            response += f"   🔗 {username}\n\n"
-        
-        await update.message.reply_text(response)
+        status_message = await update.message.reply_text(
+            "🔄 Fetching live member counts from all registered channels..."
+        )
+        channel_counts = []
+        unavailable_counts = 0
+
+        for channel in channels:
+            channel_id, channel_name, channel_username, _, _, _, _ = channel
+            try:
+                member_count = await context.bot.get_chat_member_count(channel_id)
+                bot_instance.db.update_channel_member_count(channel_id, member_count)
+                channel_counts.append({
+                    'channel_id': channel_id,
+                    'channel_name': channel_name or "Unknown channel",
+                    'channel_username': channel_username,
+                    'member_count': member_count
+                })
+            except Exception as e:
+                unavailable_counts += 1
+                logger.warning(f"Could not fetch live member count for {channel_id}: {e}")
+
+        channel_counts.sort(key=lambda channel: channel['member_count'], reverse=True)
+        top_channels = channel_counts[:10]
+
+        if not top_channels:
+            response = "❌ Could not fetch member counts for any registered channels."
+        else:
+            response = "🏆 <b>Top 10 Channels by Live Members</b>\n\n"
+
+            for index, channel in enumerate(top_channels, 1):
+                channel_name = html.escape(channel['channel_name'])
+                response += (
+                    f"{index}. <b>{channel_name}</b>\n"
+                    f"   👥 {channel['member_count']:,} members\n"
+                )
+
+                username = channel['channel_username']
+                if username:
+                    channel_link = f"https://t.me/{username.lstrip('@')}"
+                else:
+                    channel_link = None
+                    try:
+                        chat = await context.bot.get_chat(channel['channel_id'])
+                        channel_link = chat.invite_link
+                        if not channel_link:
+                            invite_link = await context.bot.create_chat_invite_link(
+                                chat_id=channel['channel_id'],
+                                name="Top_Channels"
+                            )
+                            channel_link = invite_link.invite_link
+                    except Exception as e:
+                        logger.warning(
+                            f"Could not generate link for channel {channel['channel_id']}: {e}"
+                        )
+
+                if channel_link:
+                    safe_link = html.escape(channel_link, quote=True)
+                    response += f'   🔗 <a href="{safe_link}">Open channel</a>\n\n'
+                else:
+                    response += "   🔗 Link unavailable\n\n"
+
+        if unavailable_counts:
+            response += (
+                f"\n⚠️ Live count unavailable for {unavailable_counts} "
+                f"channel(s); those channels were excluded."
+            )
+
+        await status_message.edit_text(
+            response,
+            parse_mode='HTML',
+            disable_web_page_preview=True
+        )
         
     except Exception as e:
         logger.error(f"Top command error: {e}")
