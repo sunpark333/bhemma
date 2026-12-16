@@ -1,6 +1,9 @@
 # admin_manager.py - Admin management functionality
 import logging
-from telegram import Update
+import secrets
+import time
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 import html
 
@@ -9,6 +12,7 @@ logger = logging.getLogger(__name__)
 class AdminManager:
     def __init__(self, db):
         self.db = db
+        self.pending_find_bans = {}
 
     async def add_admin_to_channels(self, update: Update, context: ContextTypes.DEFAULT_TYPE, target_user_id: int):
         """Add user as admin to all registered channels"""
@@ -159,3 +163,229 @@ class AdminManager:
         except Exception as e:
             logger.error(f"Error in remove_admin_from_channels: {e}")
             await update.message.reply_text("❌ Error processing admin removal request.")
+
+    async def find_user_in_channels(self, update: Update, context: ContextTypes.DEFAULT_TYPE, target_user_id: int):
+        """Find a user in registered channels and offer to ban them from matches."""
+        try:
+            channels = self.db.get_registered_channels()
+            if not channels:
+                await update.message.reply_text("❌ No channels registered yet.")
+                return
+
+            status_message = await update.message.reply_text(
+                f"🔎 Searching for user {target_user_id} in {len(channels)} channels..."
+            )
+            found_channels = []
+            unavailable_channels = 0
+
+            for channel in channels:
+                channel_id, channel_name, channel_username, _, _, _, _ = channel
+                try:
+                    member = await context.bot.get_chat_member(
+                        chat_id=channel_id,
+                        user_id=target_user_id
+                    )
+                    is_member = (
+                        member.status in {"creator", "administrator", "member"}
+                        or (
+                            member.status == "restricted"
+                            and getattr(member, "is_member", False)
+                        )
+                    )
+                    if is_member:
+                        found_channels.append({
+                            'channel_id': channel_id,
+                            'channel_name': channel_name or f"Channel {channel_id}",
+                            'channel_username': channel_username
+                        })
+                except BadRequest as e:
+                    if "user not found" in str(e).lower():
+                        continue
+                    unavailable_channels += 1
+                    logger.warning(
+                        f"Could not check user {target_user_id} in channel {channel_id}: {e}"
+                    )
+                except Exception as e:
+                    unavailable_channels += 1
+                    logger.warning(
+                        f"Could not check user {target_user_id} in channel {channel_id}: {e}"
+                    )
+
+            now = time.time()
+            for token, pending in list(self.pending_find_bans.items()):
+                if pending['expires_at'] <= now:
+                    del self.pending_find_bans[token]
+
+            if not found_channels:
+                response = f"❌ User {target_user_id} was not found in any accessible channel."
+                if unavailable_channels:
+                    response += f"\n⚠️ Could not check {unavailable_channels} channel(s)."
+                await status_message.edit_text(response)
+                return
+
+            token = secrets.token_urlsafe(8)
+            self.pending_find_bans[token] = {
+                'requester_id': update.effective_user.id,
+                'user_id': target_user_id,
+                'channels': found_channels,
+                'expires_at': now + 900,
+                'processing': False
+            }
+
+            heading = f"🔎 User <code>{target_user_id}</code> found in {len(found_channels)} channel(s):"
+            if unavailable_channels:
+                heading += f"\n⚠️ Could not check {unavailable_channels} channel(s)."
+
+            lines = []
+            for channel in found_channels:
+                channel_name = html.escape(channel['channel_name'])
+                line = f"• <b>{channel_name}</b> — <code>{channel['channel_id']}</code>"
+                if channel['channel_username']:
+                    username = channel['channel_username'].lstrip('@')
+                    channel_link = html.escape(f"https://t.me/{username}", quote=True)
+                    line += f' — <a href="{channel_link}">Open</a>'
+                lines.append(line)
+
+            chunks = []
+            current_chunk = heading
+            for line in lines:
+                if len(current_chunk) + len(line) + 1 > 3500:
+                    chunks.append(current_chunk)
+                    current_chunk = line
+                else:
+                    current_chunk += f"\n{line}"
+            if current_chunk:
+                chunks.append(current_chunk)
+
+            keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    f"🚫 Ban user {target_user_id} in these channels",
+                    callback_data=f"findban:{token}"
+                )
+            ]])
+
+            await status_message.edit_text(
+                chunks[0],
+                parse_mode='HTML',
+                disable_web_page_preview=True,
+                reply_markup=keyboard if len(chunks) == 1 else None
+            )
+            for index, chunk in enumerate(chunks[1:], 1):
+                await update.message.reply_text(
+                    chunk,
+                    parse_mode='HTML',
+                    disable_web_page_preview=True,
+                    reply_markup=keyboard if index == len(chunks) - 1 else None
+                )
+
+        except Exception as e:
+            logger.error(f"Error finding user {target_user_id} in channels: {e}")
+            await update.message.reply_text("❌ Error searching registered channels.")
+
+    async def ban_found_user(self, update: Update, context: ContextTypes.DEFAULT_TYPE, token: str):
+        """Ban the found user only in channels recorded by the /find search."""
+        query = update.callback_query
+        pending = self.pending_find_bans.get(token)
+
+        if not pending or pending['expires_at'] <= time.time():
+            self.pending_find_bans.pop(token, None)
+            await query.answer("This search has expired. Run /find again.", show_alert=True)
+            return
+
+        if pending['requester_id'] != query.from_user.id:
+            await query.answer("Only the admin who ran /find can use this button.", show_alert=True)
+            return
+
+        if pending['processing']:
+            await query.answer("This ban request is already being processed.", show_alert=True)
+            return
+
+        pending['processing'] = True
+        await query.answer()
+        try:
+            await query.edit_message_text(
+                f"🚫 Banning user {pending['user_id']} in {len(pending['channels'])} channel(s)..."
+            )
+        except Exception as e:
+            pending['processing'] = False
+            logger.error(f"Could not update /find ban status message: {e}")
+            await query.message.reply_text(
+                "❌ Could not start the ban operation. Please tap the button again."
+            )
+            return
+
+        failed_channels = []
+        successful_bans = 0
+        channels_to_ban = pending['channels']
+        for channel in channels_to_ban:
+            try:
+                await context.bot.ban_chat_member(
+                    chat_id=channel['channel_id'],
+                    user_id=pending['user_id']
+                )
+                successful_bans += 1
+            except Exception as e:
+                logger.error(
+                    f"Failed to ban user {pending['user_id']} in "
+                    f"{channel['channel_name']} ({channel['channel_id']}): {e}"
+                )
+                failed_channels.append(channel)
+
+        try:
+            bot_instance = context.bot_data.get('bot_instance')
+            if bot_instance and hasattr(bot_instance, 'activity_logger'):
+                await bot_instance.activity_logger.log_ban_operation(
+                    context=context,
+                    operation="ban",
+                    user_id=pending['user_id'],
+                    total_channels=len(channels_to_ban),
+                    successful=successful_bans,
+                    failed=len(failed_channels),
+                    admin_id=query.from_user.id,
+                    admin_username=query.from_user.username
+                )
+        except Exception as e:
+            logger.error(f"Error logging /find ban operation: {e}")
+
+        result = (
+            f"🚫 <b>Ban results for user <code>{pending['user_id']}</code></b>\n"
+            f"✅ Banned in: {successful_bans} channel(s)\n"
+            f"❌ Failed: {len(failed_channels)} channel(s)"
+        )
+
+        retry_keyboard = None
+        if failed_channels:
+            pending['channels'] = failed_channels
+            pending['processing'] = False
+            result += "\n\n⚠️ Failed channels remain available for retry."
+            retry_keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    f"🔁 Retry failed bans ({len(failed_channels)})",
+                    callback_data=f"findban:{token}"
+                )
+            ]])
+        else:
+            del self.pending_find_bans[token]
+
+        if failed_channels:
+            for channel in failed_channels[:10]:
+                result += (
+                    f"\n• {html.escape(channel['channel_name'])} "
+                    f"(<code>{channel['channel_id']}</code>)"
+                )
+            if len(failed_channels) > 10:
+                result += f"\n...and {len(failed_channels) - 10} more"
+
+        try:
+            await query.edit_message_text(
+                result,
+                parse_mode='HTML',
+                reply_markup=retry_keyboard
+            )
+        except Exception as e:
+            logger.error(f"Could not update /find ban result message: {e}")
+            await query.message.reply_text(
+                result,
+                parse_mode='HTML',
+                reply_markup=retry_keyboard
+            )

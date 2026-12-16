@@ -7,7 +7,7 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters, C
 from mongodb_database import MongoDBDatabase
 from register import ChannelRegistration
 from ban import ban_command, unban_command, broadcast_command, delete_command
-from growth import GrowthAnalyzer, scheduled_member_count_update, growth_command, top_command, stats_command
+from growth import GrowthAnalyzer, scheduled_member_count_update, growth_command, top_command, top_page_callback, stats_command
 from logger import ActivityLogger
 from link import LinkGenerator, link_command
 from admin_manager import AdminManager
@@ -122,6 +122,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 **Admin Management:**
 /newadmin <user_id> - Add user as admin to all channels
 /removeadmin <user_id> - Remove admin rights
+/find <user_id> - Find a user in channels and ban from matches
 
 **Ban Management:**
 /ban <user_id> - Ban user from all channels
@@ -133,7 +134,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 **Growth Analytics:**
 /growth - Growth analysis
-/top - Top 10 channels by member count
+/top - All channels ranked by member count (10 per page)
 /stats - Detailed statistics
 
 **Message Tools:**
@@ -347,6 +348,55 @@ async def removeadmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         logger.error(f"Error in removeadmin_command: {e}")
         await update.message.reply_text("❌ Error processing command.")
 
+async def protected_find_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Find a user in registered channels and offer to ban them from matches."""
+    if not is_admin(update.effective_user.id):
+        await admin_only(update, context)
+        return
+
+    if len(context.args) != 1 or not context.args[0].isdigit():
+        await update.message.reply_text(
+            "❌ Usage: /find <user_id>\n\nExample: /find 123456789"
+        )
+        return
+
+    target_user_id = int(context.args[0])
+    if target_user_id <= 0:
+        await update.message.reply_text("❌ Please provide a valid positive Telegram user ID.")
+        return
+
+    try:
+        bot_instance = context.bot_data['bot_instance']
+        await bot_instance.activity_logger.log_command_usage(
+            context,
+            "find",
+            update.effective_user.id,
+            update.effective_user.username,
+            str(target_user_id)
+        )
+        await bot_instance.admin_manager.find_user_in_channels(
+            update,
+            context,
+            target_user_id
+        )
+    except Exception as e:
+        logger.error(f"Error in find command: {e}")
+        await update.message.reply_text("❌ Error searching registered channels.")
+
+async def find_ban_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle the /find result's restricted ban button."""
+    query = update.callback_query
+    if not is_admin(query.from_user.id):
+        await query.answer("❌ You don't have permission to use this button.", show_alert=True)
+        return
+
+    token = query.data.partition(":")[2]
+    await context.bot_data['bot_instance'].admin_manager.ban_found_user(
+        update,
+        context,
+        token
+    )
+
 # Protected link command
 async def protected_link_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Protected link command"""
@@ -451,6 +501,15 @@ async def protected_top_command(update: Update, context: ContextTypes.DEFAULT_TY
     )
     
     await top_command(update, context)
+
+async def protected_top_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Protect /top pagination callbacks from non-admin users."""
+    query = update.callback_query
+    if not is_admin(query.from_user.id):
+        await query.answer("❌ You don't have permission to use this button.", show_alert=True)
+        return
+
+    await top_page_callback(update, context)
 
 async def protected_stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Protected stats command"""
@@ -633,6 +692,7 @@ def main():
             application.add_handler(CommandHandler("link", protected_link_command))
             application.add_handler(CommandHandler("newadmin", newadmin_command))
             application.add_handler(CommandHandler("removeadmin", removeadmin_command))
+            application.add_handler(CommandHandler("find", protected_find_command))
             application.add_handler(CommandHandler("update", update_channel_list_command))
             application.add_handler(CommandHandler("growth", protected_growth_command))
             application.add_handler(CommandHandler("top", protected_top_command))
@@ -650,6 +710,8 @@ def main():
 
             # Add callback query handler for pagination
             application.add_handler(CallbackQueryHandler(handle_page_callback, pattern="^page_"))
+            application.add_handler(CallbackQueryHandler(protected_top_page_callback, pattern=r"^top:"))
+            application.add_handler(CallbackQueryHandler(find_ban_callback, pattern=r"^findban:"))
             
             # Chat member handler
             application.add_handler(ChatMemberHandler(handle_bot_added_to_channel, ChatMemberHandler.MY_CHAT_MEMBER))
