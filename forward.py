@@ -10,50 +10,6 @@ import html
 
 logger = logging.getLogger(__name__)
 
-class _TargetTrackingBot:
-    """Track message IDs returned by Bot API sends to a forwarding target."""
-
-    _MESSAGE_METHODS = {
-        'send_message', 'send_photo', 'send_video', 'send_document',
-        'send_audio', 'send_voice', 'send_sticker', 'send_animation',
-        'copy_message'
-    }
-
-    def __init__(self, bot, database, target_chat_id):
-        self._bot = bot
-        self._database = database
-        self._target_chat_id = str(target_chat_id)
-
-    def __getattr__(self, name):
-        method = getattr(self._bot, name)
-        if name not in self._MESSAGE_METHODS:
-            return method
-
-        async def send_and_track(*args, **kwargs):
-            result = await method(*args, **kwargs)
-            if str(kwargs.get('chat_id')) == self._target_chat_id:
-                message_id = getattr(result, 'message_id', None)
-                if message_id is not None:
-                    try:
-                        self._database.record_latest_channel_post(
-                            self._target_chat_id,
-                            message_id
-                        )
-                    except Exception as e:
-                        logger.error(
-                            f"Could not track forwarded post "
-                            f"{self._target_chat_id}/{message_id}: {e}"
-                        )
-            return result
-
-        return send_and_track
-
-
-class _TargetTrackingContext:
-    def __init__(self, context, database, target_chat_id):
-        self.bot = _TargetTrackingBot(context.bot, database, target_chat_id)
-
-
 class MessageForwarder:
     def __init__(self, db, log_channel_id=None):
         self.db = db
@@ -256,13 +212,6 @@ https://t.me/c/3586558422/26787
                 await update.message.reply_text("❌ Invalid target chat ID. Use format: -100123456789 or @username")
                 return
 
-            if isinstance(target_chat_id, str) and target_chat_id.startswith('@'):
-                target_username = target_chat_id[1:].lower()
-                for channel in self.db.get_registered_channels():
-                    if channel[2] and channel[2].lstrip('@').lower() == target_username:
-                        target_chat_id = channel[0]
-                        break
-            
             # Check if start message ID is less than end message ID
             if start_message_id > end_message_id:
                 await update.message.reply_text("❌ Start message ID must be less than end message ID.")
@@ -520,7 +469,6 @@ https://t.me/c/3586558422/26787
     
     async def _send_with_basic_cleaning(self, context, source_chat_id, message_id, target_chat_id, replacements):
         """Send message with basic cleaning when log channel is not available"""
-        context = _TargetTrackingContext(context, self.db, target_chat_id)
         try:
             # First, get the message to check its content
             original_msg = await context.bot.get_message(
@@ -686,7 +634,6 @@ https://t.me/c/3586558422/26787
     
     async def _send_modified_message(self, context, temp_msg, target_chat_id, replacements, source_chat_id=None):
         """Send modified message with replacements and hidden links removed"""
-        context = _TargetTrackingContext(context, self.db, target_chat_id)
         try:
             # Get original text/caption
             original_text = temp_msg.text

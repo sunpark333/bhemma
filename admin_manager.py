@@ -2,7 +2,6 @@
 import logging
 import secrets
 import time
-import asyncio
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
@@ -390,98 +389,3 @@ class AdminManager:
                 parse_mode='HTML',
                 reply_markup=retry_keyboard
             )
-
-    async def delete_latest_channel_posts(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Delete the latest channel post recorded by the bot for each channel."""
-        try:
-            channels = self.db.get_registered_channels()
-            if not channels:
-                await update.message.reply_text("❌ No channels registered yet.")
-                return
-
-            status_message = await update.message.reply_text(
-                f"🗑️ Deleting the latest tracked post in {len(channels)} channels..."
-            )
-            deleted = 0
-            already_missing = 0
-            failed = []
-            untracked = []
-
-            for channel in channels:
-                channel_id, channel_name, _, _, _, _, _ = channel
-                latest_post = self.db.get_latest_channel_post(channel_id)
-                if not latest_post:
-                    untracked.append(channel_name or str(channel_id))
-                    continue
-
-                message_id = latest_post['message_id']
-                try:
-                    await context.bot.delete_message(
-                        chat_id=channel_id,
-                        message_id=message_id
-                    )
-                    self.db.clear_latest_channel_post(channel_id, message_id)
-                    deleted += 1
-                except BadRequest as e:
-                    if "message to delete not found" in str(e).lower():
-                        self.db.clear_latest_channel_post(channel_id, message_id)
-                        already_missing += 1
-                    else:
-                        failed.append(channel_name or str(channel_id))
-                        logger.error(
-                            f"Failed to delete tracked post {message_id} in "
-                            f"{channel_id}: {e}"
-                        )
-                except Exception as e:
-                    failed.append(channel_name or str(channel_id))
-                    logger.error(
-                        f"Failed to delete tracked post {message_id} in "
-                        f"{channel_id}: {e}"
-                    )
-
-                await asyncio.sleep(0.3)
-
-            result = (
-                "🗑️ <b>/fdel results</b>\n"
-                f"✅ Deleted: {deleted}\n"
-                f"ℹ️ Already missing: {already_missing}\n"
-                f"❌ Failed: {len(failed)}\n"
-                f"⚠️ No tracked post: {len(untracked)}\n\n"
-                "Only posts observed after tracking was enabled can be targeted. "
-                "Telegram Bot API cannot retrieve channel history; posts made while "
-                "the bot was offline may not be tracked."
-            )
-
-            if failed:
-                result += "\n\n<b>Failed channels:</b>\n" + "\n".join(
-                    f"• {html.escape(name)}" for name in failed[:15]
-                )
-                if len(failed) > 15:
-                    result += f"\n...and {len(failed) - 15} more"
-            if untracked:
-                result += "\n\n<b>Untracked channels:</b>\n" + "\n".join(
-                    f"• {html.escape(name)}" for name in untracked[:15]
-                )
-                if len(untracked) > 15:
-                    result += f"\n...and {len(untracked) - 15} more"
-
-            await status_message.edit_text(result, parse_mode='HTML')
-            try:
-                bot_instance = context.bot_data.get('bot_instance')
-                if bot_instance and hasattr(bot_instance, 'activity_logger'):
-                    await bot_instance.activity_logger.log_activity(
-                        context=context,
-                        activity_type="FORCE_DELETE",
-                        details=(
-                            f"Deleted {deleted}, already missing {already_missing}, "
-                            f"failed {len(failed)}, untracked {len(untracked)}"
-                        ),
-                        user_id=update.effective_user.id,
-                        username=update.effective_user.username
-                    )
-            except Exception as e:
-                logger.error(f"Error logging /fdel operation: {e}")
-
-        except Exception as e:
-            logger.error(f"/fdel error: {e}")
-            await update.message.reply_text("❌ Error deleting latest tracked channel posts.")

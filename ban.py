@@ -384,18 +384,6 @@ Note: Message formatting will be preserved exactly as you sent it.
                             f"message={sent_message.message_id})"
                         )
                         raise
-                    try:
-                        self.db.record_latest_channel_post(
-                            channel_id,
-                            sent_message.message_id,
-                            channel_name
-                        )
-                    except Exception as e:
-                        logger.error(
-                            f"Could not update latest post tracker for "
-                            f"{channel_id}/{sent_message.message_id}: {e}"
-                        )
-                    
                     # Update status periodically
                     if (successful_broadcasts + failed_broadcasts) % 5 == 0:
                         await status_message.edit_text(

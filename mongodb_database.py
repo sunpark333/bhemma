@@ -22,13 +22,11 @@ class MongoDBDatabase:
             self.channels = self.db['channels']
             self.member_counts = self.db['member_counts']
             self.broadcasts = self.db['broadcasts']
-            self.latest_channel_posts = self.db['latest_channel_posts']
             
             # Create indexes
             self.channels.create_index('channel_id', unique=True)
             self.member_counts.create_index([('channel_id', 1), ('record_date', -1)])
             self.broadcasts.create_index('broadcast_id', unique=True)
-            self.latest_channel_posts.create_index('channel_id', unique=True)
             
             logger.info("✅ MongoDB initialized successfully")
         except Exception as e:
@@ -241,45 +239,6 @@ class MongoDBDatabase:
             logger.error(f"❌ Delete broadcast record error: {e}")
             raise
 
-    def record_latest_channel_post(self, channel_id, message_id, channel_name=None):
-        """Store the highest observed post ID for a channel."""
-        try:
-            self.latest_channel_posts.update_one(
-                {'channel_id': str(channel_id)},
-                {
-                    '$max': {'message_id': int(message_id)},
-                    '$set': {
-                        'channel_name': channel_name,
-                        'updated_at': datetime.now()
-                    },
-                    '$setOnInsert': {'channel_id': str(channel_id)}
-                },
-                upsert=True
-            )
-        except Exception as e:
-            logger.error(f"❌ Record latest channel post error: {e}")
-            raise
-
-    def get_latest_channel_post(self, channel_id):
-        """Get the latest observed post ID for a channel."""
-        try:
-            return self.latest_channel_posts.find_one({'channel_id': str(channel_id)})
-        except Exception as e:
-            logger.error(f"❌ Get latest channel post error: {e}")
-            raise
-
-    def clear_latest_channel_post(self, channel_id, message_id):
-        """Clear a tracked post only if it is still the latest recorded post."""
-        try:
-            result = self.latest_channel_posts.delete_one({
-                'channel_id': str(channel_id),
-                'message_id': int(message_id)
-            })
-            return result.deleted_count > 0
-        except Exception as e:
-            logger.error(f"❌ Clear latest channel post error: {e}")
-            raise
-    
     def get_all_channels(self):
         """Get all registered channels with full details"""
         try:
