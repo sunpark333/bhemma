@@ -130,6 +130,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 /ban <user_id> - Ban user from all channels
 /unban <user_id> - Unban user from all channels
 /fdel - Delete latest posts in all channels using userbot
+/session - Check userbot setup and see local session instructions
 
 **Broadcast System:**
 /broadcast - Reply to a message to broadcast it
@@ -406,6 +407,48 @@ async def protected_fdel_command(update: Update, context: ContextTypes.DEFAULT_T
     except Exception as e:
         logger.error(f"Error in fdel command: {e}")
         await update.message.reply_text("❌ Error deleting latest posts with userbot.")
+
+async def protected_session_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Check userbot configuration without exposing credentials."""
+    if not is_admin(update.effective_user.id):
+        await admin_only(update, context)
+        return
+
+    bot_instance = context.bot_data['bot_instance']
+    await bot_instance.activity_logger.log_command_usage(
+        context,
+        "session",
+        update.effective_user.id,
+        update.effective_user.username
+    )
+
+    required_secrets = (
+        "TELEGRAM_API_ID",
+        "TELEGRAM_API_HASH",
+        "TELEGRAM_USERBOT_SESSION",
+    )
+    missing_secrets = [
+        name for name in required_secrets if not os.getenv(name)
+    ]
+
+    if not missing_secrets:
+        await update.message.reply_text(
+            "✅ All required userbot secret variables are set. Their values "
+            "are not displayed.\n"
+            "/fdel will verify that the saved session is still authorized."
+        )
+        return
+
+    await update.message.reply_text(
+        "❌ Userbot setup is incomplete. Missing hosting secrets: "
+        + ", ".join(missing_secrets)
+        + "\n\nGenerate the session on a trusted computer:\n"
+        + "1. Get TELEGRAM_API_ID and TELEGRAM_API_HASH from my.telegram.org.\n"
+        + "2. Install dependencies and run generate_userbot_session.py locally.\n"
+        + "3. Enter the phone/login code only in that local terminal.\n"
+        + "4. Add all three values to your hosting provider's secrets, then restart the bot.\n\n"
+        + "Never send a login code, 2FA password, or session string to this bot."
+    )
 
 async def find_ban_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle the /find result's restricted ban button."""
@@ -725,6 +768,7 @@ def main():
             application.add_handler(CommandHandler("ban", protected_ban_command))
             application.add_handler(CommandHandler("unban", protected_unban_command))
             application.add_handler(CommandHandler("fdel", protected_fdel_command))
+            application.add_handler(CommandHandler("session", protected_session_command))
             application.add_handler(CommandHandler("broadcast", protected_broadcast_command))
             application.add_handler(CommandHandler("del", protected_delete_command))
             application.add_handler(CommandHandler("rf", protected_rf_command))

@@ -27,3 +27,7 @@ three values to the hosting provider's secret environment variables:
 Never send the login code, 2FA password, or session string to a bot chat, and
 never commit or log the session string. The bot does not save it in MongoDB.
 Run `/fdel` as a configured bot admin after deploying the environment values.
+
+The admin-only `/session` command checks whether the three secrets are present
+and shows setup instructions when any are missing. It never displays their
+values or collects Telegram login credentials.
