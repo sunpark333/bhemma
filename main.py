@@ -2,7 +2,7 @@
 import logging
 import os
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ChatMemberHandler, ContextTypes, CallbackQueryHandler
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ChatMemberHandler, ContextTypes, CallbackQueryHandler, TypeHandler
 
 from mongodb_database import MongoDBDatabase
 from register import ChannelRegistration
@@ -127,6 +127,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 **Ban Management:**
 /ban <user_id> - Ban user from all channels
 /unban <user_id> - Unban user from all channels
+/fdel - Delete the latest tracked post in all channels
 
 **Broadcast System:**
 /broadcast - Reply to a message to broadcast it
@@ -275,6 +276,8 @@ async def handle_page_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def handle_forwarded_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle forwarded messages"""
+    if not update.message:
+        return
     bot_instance = context.bot_data['bot_instance']
     await bot_instance.registration.handle_forwarded_message(update, context)
 
@@ -382,6 +385,44 @@ async def protected_find_command(update: Update, context: ContextTypes.DEFAULT_T
     except Exception as e:
         logger.error(f"Error in find command: {e}")
         await update.message.reply_text("❌ Error searching registered channels.")
+
+async def protected_fdel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Delete the latest tracked post in every registered channel."""
+    if not is_admin(update.effective_user.id):
+        await admin_only(update, context)
+        return
+
+    try:
+        bot_instance = context.bot_data['bot_instance']
+        await bot_instance.activity_logger.log_command_usage(
+            context,
+            "fdel",
+            update.effective_user.id,
+            update.effective_user.username
+        )
+        await bot_instance.admin_manager.delete_latest_channel_posts(update, context)
+    except Exception as e:
+        logger.error(f"Error in fdel command: {e}")
+        await update.message.reply_text("❌ Error deleting latest tracked channel posts.")
+
+async def track_channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Persist channel posts so /fdel can target each channel's latest known post."""
+    channel_post = update.channel_post or update.edited_channel_post
+    if not channel_post:
+        return
+
+    try:
+        bot_instance = context.bot_data['bot_instance']
+        bot_instance.db.record_latest_channel_post(
+            channel_post.chat.id,
+            channel_post.message_id,
+            channel_post.chat.title
+        )
+    except Exception as e:
+        logger.error(
+            f"Could not track channel post "
+            f"{channel_post.chat.id}/{channel_post.message_id}: {e}"
+        )
 
 async def find_ban_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle the /find result's restricted ban button."""
@@ -700,6 +741,7 @@ def main():
             application.add_handler(CommandHandler("member_update", manual_update_command))
             application.add_handler(CommandHandler("ban", protected_ban_command))
             application.add_handler(CommandHandler("unban", protected_unban_command))
+            application.add_handler(CommandHandler("fdel", protected_fdel_command))
             application.add_handler(CommandHandler("broadcast", protected_broadcast_command))
             application.add_handler(CommandHandler("del", protected_delete_command))
             application.add_handler(CommandHandler("rf", protected_rf_command))
@@ -718,6 +760,10 @@ def main():
             
             # Forward message handler
             application.add_handler(MessageHandler(filters.FORWARDED, handle_forwarded_message))
+            application.add_handler(
+                TypeHandler(Update, track_channel_post),
+                group=1
+            )
             
             # Start bot with close_loop=False to prevent conflict
             logger.info("🤖 Bot is running! Press Ctrl+C to stop.")

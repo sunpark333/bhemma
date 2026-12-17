@@ -267,6 +267,11 @@ Note: Message formatting will be preserved exactly as you sent it.
             # Store the original message ID for later deletion
             source_message_key = (message_to_broadcast.chat_id, message_to_broadcast.message_id)
             self.message_to_broadcast_id[source_message_key] = broadcast_id
+            self.db.begin_broadcast(
+                broadcast_id=broadcast_id,
+                source_chat_id=update.message.chat_id,
+                source_message_id=message_to_broadcast.message_id
+            )
             
             # Broadcast to each channel
             for channel in channels:
@@ -365,6 +370,31 @@ Note: Message formatting will be preserved exactly as you sent it.
                         'status': 'success',
                         'message_id': sent_message.message_id
                     }
+                    try:
+                        self.db.add_broadcast_message(
+                            broadcast_id,
+                            channel_id,
+                            sent_message.message_id,
+                            channel_name
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Broadcast message sent but its ID could not be persisted "
+                            f"(broadcast={broadcast_id}, channel={channel_id}, "
+                            f"message={sent_message.message_id})"
+                        )
+                        raise
+                    try:
+                        self.db.record_latest_channel_post(
+                            channel_id,
+                            sent_message.message_id,
+                            channel_name
+                        )
+                    except Exception as e:
+                        logger.error(
+                            f"Could not update latest post tracker for "
+                            f"{channel_id}/{sent_message.message_id}: {e}"
+                        )
                     
                     # Update status periodically
                     if (successful_broadcasts + failed_broadcasts) % 5 == 0:
@@ -393,6 +423,8 @@ Note: Message formatting will be preserved exactly as you sent it.
                         'reason': 'Bot was kicked from channel'
                     }
                 except Exception as e:
+                    if broadcast_results.get(channel_id, {}).get('status') == 'success':
+                        raise
                     failed_broadcasts += 1
                     broadcast_results[channel_id] = {
                         'name': channel_name,
@@ -400,22 +432,8 @@ Note: Message formatting will be preserved exactly as you sent it.
                         'reason': f'Unexpected error: {str(e)[:50]}'
                     }
 
-            # Persist message IDs so broadcasts remain deletable after a restart.
-            broadcast_messages = [
-                {
-                    'channel_id': str(channel_id),
-                    'message_id': result['message_id'],
-                    'name': result['name']
-                }
-                for channel_id, result in broadcast_results.items()
-                if result['status'] == 'success'
-            ]
-            self.db.save_broadcast(
-                broadcast_id=broadcast_id,
-                messages=broadcast_messages,
-                source_chat_id=update.message.chat_id,
-                source_message_id=message_to_broadcast.message_id
-            )
+            # Message IDs are saved as each channel send succeeds; mark completion now.
+            self.db.complete_broadcast(broadcast_id)
             self.broadcast_messages[broadcast_id] = broadcast_results
 
             # Prepare final result message
@@ -519,7 +537,12 @@ To get broadcast ID, check the broadcast completion message.
             
             broadcast = self.db.get_broadcast(broadcast_id)
             if not broadcast:
-                await update.message.reply_text("❌ Broadcast ID not found or already deleted.")
+                await update.message.reply_text(
+                    "❌ Broadcast record not found in the connected database. "
+                    "It may have been deleted, or this broadcast was sent before "
+                    "message IDs were saved. Telegram Bot API cannot search channel "
+                    "history to recover missing IDs."
+                )
                 return
 
             broadcast_messages = broadcast.get('messages', [])
